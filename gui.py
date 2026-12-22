@@ -1,4 +1,5 @@
-
+import time
+from renderer import ASCIIRenderer
 import sys
 import cv2
 import numpy as np
@@ -37,7 +38,10 @@ class VideoToASCII(QMainWindow):
 
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.next_frame)
+        self.renderer = ASCIIRenderer(font_size=20)
 
+        self.frame_count = 0
+        self.fps_start = time.perf_counter()
         self.create_interface()
 
     def create_interface(self):
@@ -188,7 +192,14 @@ class VideoToASCII(QMainWindow):
     def play_video(self):
 
         if self.video is not None:
-            self.timer.start(max(1, round(1000 / self.fps)))
+
+            self.frame_count = 0
+            self.fps_start = time.perf_counter()
+
+            self.timer.start(
+                max(1, round(1000 / self.fps))
+            )
+
             self.status.setText("Reproduciendo")
 
     def pause_video(self):
@@ -243,87 +254,38 @@ class VideoToASCII(QMainWindow):
 
         self.last_frame = frame
         self.render_ascii(frame)
+        self.frame_count += 1
+
+        now = time.perf_counter()
+        elapsed = now - self.fps_start
+
+        if elapsed >= 1.0:
+
+            real_fps = self.frame_count / elapsed
+
+            self.status.setText(
+                f"FPS reales: {real_fps:.1f} | "
+                f"FPS objetivo: {self.fps:.1f} | "
+                f"Resolución: {self.ascii_width}"
+            )
+
+            self.frame_count = 0
+            self.fps_start = now
 
     def render_ascii(self, frame):
 
-        original_height, original_width = frame.shape[:2]
-
-        font = QFont("Consolas")
-        font.setPixelSize(12)
-
-        metrics = QFontMetrics(font)
-
-        char_width = max(1, metrics.horizontalAdvance("M"))
-        char_height = metrics.height()
-
-        width = self.ascii_width
-
-        height = max(
-            1,
-            int(
-                width
-                * original_height / original_width
-                * char_width / char_height
-            )
-        )
-
-        resized = cv2.resize(
+        image = self.renderer.render(
             frame,
-            (width, height),
-            interpolation=cv2.INTER_AREA
+            width=self.ascii_width,
+            colored=self.color_checkbox.isChecked()
         )
-
-        gray = cv2.cvtColor(resized, cv2.COLOR_BGR2GRAY)
-        rgb = cv2.cvtColor(resized, cv2.COLOR_BGR2RGB)
-
-        indices = (
-            gray.astype(np.float32) / 255
-            * (len(ASCII_CHARS) - 1)
-        ).astype(int)
-
-        image = QImage(
-            width * char_width,
-            height * char_height,
-            QImage.Format.Format_RGB32
-        )
-
-        image.fill(QColor("black"))
-
-        painter = QPainter(image)
-        painter.setFont(font)
-
-        colored = self.color_checkbox.isChecked()
-
-        for y in range(height):
-            for x in range(width):
-
-                char = ASCII_CHARS[indices[y, x]]
-
-                if char == " ":
-                    continue
-
-                if colored:
-                    r, g, b = rgb[y, x]
-                    painter.setPen(
-                        QColor(int(r), int(g), int(b))
-                    )
-                else:
-                    painter.setPen(QColor("white"))
-
-                painter.drawText(
-                    x * char_width,
-                    y * char_height + metrics.ascent(),
-                    char
-                )
-
-        painter.end()
 
         pixmap = QPixmap.fromImage(image)
 
         scaled = pixmap.scaled(
             self.preview.size(),
             Qt.AspectRatioMode.KeepAspectRatio,
-            Qt.TransformationMode.SmoothTransformation
+            Qt.TransformationMode.FastTransformation
         )
 
         self.preview.setPixmap(scaled)
