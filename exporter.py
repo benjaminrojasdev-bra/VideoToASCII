@@ -32,7 +32,6 @@ class VideoExporter(QObject):
         self.index = 0
         self.source_index = -1
         self.frame = None
-        self.source_ended = False
         self.done = False
         self.phase = 'render'
 
@@ -93,15 +92,10 @@ class VideoExporter(QObject):
                 self.finished.emit(str(self.destination))
                 return
             target = int(self.index * self.fps / 30)
-            while self.source_index < target and not self.source_ended:
+            while self.source_index < target:
                 ok, frame = self.cap.read()
                 if not ok:
-                    remaining = self.total - self.index
-                    if self.frame is None or remaining > 30:
-                        raise RuntimeError('El video terminó antes de la duración indicada.')
-                    # Allow up to one second of metadata discrepancy at EOF.
-                    self.source_ended = True
-                    break
+                    raise RuntimeError('El video terminó antes de la duración indicada.')
                 self.frame = frame
                 self.source_index += 1
             if not self.context.makeCurrent(self.surface):
