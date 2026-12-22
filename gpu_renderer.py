@@ -28,6 +28,8 @@ class GPUASCIIRenderer(QOpenGLWidget):
         self.brightness = 1.0
         self.contrast = 1.0
         self.saturation = 1.0
+        self.zoom = 1.0
+        self.fit_mode = "fit"
 
         self.program = None
 
@@ -276,15 +278,31 @@ class GPUASCIIRenderer(QOpenGLWidget):
             / (rows * self.char_height)
         )
 
-        draw_w = min(
-            screen_w,
-            round(screen_h * aspect)
-        )
+        if self.fit_mode == "fill":
 
-        draw_h = min(
-            screen_h,
-            round(draw_w / aspect)
-        )
+            draw_w = max(
+                screen_w,
+                round(screen_h * aspect)
+            )
+
+            draw_h = round(draw_w / aspect)
+
+        elif self.fit_mode == "stretch":
+
+            draw_w = screen_w
+            draw_h = screen_h
+
+        else:
+
+            draw_w = min(
+                screen_w,
+                round(screen_h * aspect)
+            )
+
+            draw_h = round(draw_w / aspect)
+
+        draw_w = max(1, round(draw_w * self.zoom))
+        draw_h = max(1, round(draw_h * self.zoom))
 
         glViewport(
             (screen_w - draw_w) // 2,
