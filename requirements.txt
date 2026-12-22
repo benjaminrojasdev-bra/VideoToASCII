@@ -2,3 +2,4 @@ opencv-python
 numpy
 rich
 PySide6
+PyOpenGL
