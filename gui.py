@@ -1,4 +1,5 @@
 from audio_player import AudioPlayer
+from exporter import VideoExporter
 import sys
 import time
 import math
@@ -22,7 +23,7 @@ from PySide6.QtWidgets import (
     QFrame,
     QSplitter,
     QScrollArea,
-    QSizePolicy
+    QSizePolicy, QProgressDialog, QMessageBox
 )
 
 from PySide6.QtCore import Qt, QTimer, QEvent
@@ -54,6 +55,8 @@ class VideoToASCII(QMainWindow):
         self.setMinimumSize(800, 500)
 
         self.video = None
+        self.video_path = None
+        self.exporter = None
         self.last_frame = None
         self.audio = AudioPlayer(self)
 
@@ -113,6 +116,9 @@ class VideoToASCII(QMainWindow):
         header.addWidget(title)
         header.addWidget(self.file_label, 1)
         header.addWidget(open_button)
+        export_button = QPushButton("Exportar MP4")
+        export_button.clicked.connect(self.export_video)
+        header.addWidget(export_button)
         header.addWidget(self.settings_button)
         header.addWidget(cinema_button)
 
@@ -461,6 +467,51 @@ class VideoToASCII(QMainWindow):
             }
         """)
 
+    def export_video(self):
+        if not self.video_path or self.exporter is not None:
+            return
+        if self.engine_selector.currentIndex() != 0:
+            QMessageBox.information(self, "Exportar", "Selecciona GPU - OpenGL para exportar con los mismos ajustes visuales.")
+            return
+        destination, _ = QFileDialog.getSaveFileName(
+            self, "Exportar MP4", str(Path(self.video_path).with_name(Path(self.video_path).stem + "_ASCII.mp4")), "MP4 (*.mp4)"
+        )
+        if not destination:
+            return
+        if not destination.lower().endswith(".mp4"):
+            destination += ".mp4"
+        if Path(destination).resolve() == Path(self.video_path).resolve():
+            QMessageBox.warning(self, "Exportar", "Elige un archivo diferente al original.")
+            return
+        self.pause_video()
+        settings = {key: getattr(self.gpu_preview, key) for key in (
+            "ascii_width", "zoom", "fit_mode", "colored", "remove_white", "brightness", "contrast", "saturation"
+        )}
+        dialog = QProgressDialog("Exportando video ASCII en 1080p...", "Cancelar", 0, 100, self)
+        dialog.setWindowModality(Qt.WindowModality.WindowModal)
+        dialog.setAutoClose(False)
+        dialog.setAutoReset(False)
+        dialog.setMinimumDuration(0)
+        exporter = VideoExporter(self.video_path, destination, settings, self)
+        self.exporter = exporter
+        def finish(message, error=False):
+            dialog.close()
+            dialog.deleteLater()
+            self.exporter = None
+            exporter.deleteLater()
+            if message:
+                if error:
+                    QMessageBox.warning(self, "Exportación", message)
+                else:
+                    QMessageBox.information(self, "Exportación", message)
+        exporter.progress.connect(dialog.setValue)
+        exporter.finished.connect(lambda path: finish("Video guardado en:\n" + path))
+        exporter.failed.connect(lambda error: finish(error, True))
+        exporter.cancelled.connect(lambda: finish(""))
+        dialog.canceled.connect(exporter.cancel)
+        dialog.show()
+        QTimer.singleShot(0, exporter.start)
+
     def open_video(self):
 
         path, _ = QFileDialog.getOpenFileName(
@@ -486,6 +537,7 @@ class VideoToASCII(QMainWindow):
             self.video.release()
 
         self.video = new_video
+        self.video_path = path
         self.audio.load(path)
         self.audio.set_speed(self.speed)
 
@@ -904,6 +956,8 @@ class VideoToASCII(QMainWindow):
             self.render_frame(self.last_frame)
 
     def closeEvent(self, event):
+        if self.exporter is not None:
+            self.exporter.cancel()
         self.audio.stop()
         self.timer.stop()
 

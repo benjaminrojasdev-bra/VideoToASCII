@@ -217,6 +217,10 @@ class GPUASCIIRenderer(QOpenGLWidget):
         self.update()
 
     def paintGL(self):
+        dpr = self.devicePixelRatioF()
+        self.draw_frame(round(self.width() * dpr), round(self.height() * dpr))
+
+    def draw_frame(self, screen_w, screen_h):
 
         glClear(GL_COLOR_BUFFER_BIT)
 
@@ -268,10 +272,6 @@ class GPUASCIIRenderer(QOpenGLWidget):
             )
         )
 
-        dpr = self.devicePixelRatioF()
-
-        screen_w = round(self.width() * dpr)
-        screen_h = round(self.height() * dpr)
 
         aspect = (
             columns * self.char_width
