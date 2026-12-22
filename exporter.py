@@ -20,11 +20,14 @@ class VideoExporter(QObject):
     failed = Signal(str)
     cancelled = Signal()
 
-    def __init__(self, source, destination, settings, parent=None):
+    def __init__(self, source, destination, settings, parent=None, *, width=1920, height=1080, output_fps=30, crf=18, include_audio=True):
         super().__init__(parent)
         self.source = str(source)
         self.destination = Path(destination)
         self.settings = settings
+        self.width, self.height = width, height
+        self.output_fps, self.crf = output_fps, crf
+        self.include_audio = include_audio
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.step)
         self.cap = self.process = self.context = self.surface = self.fbo = self.renderer = None
@@ -32,10 +35,13 @@ class VideoExporter(QObject):
         self.index = 0
         self.source_index = -1
         self.frame = None
+        self.source_ended = False
         self.done = False
         self.phase = 'render'
 
     def start(self):
+        if self.done:
+            return
         try:
             if not shutil.which('ffmpeg'):
                 raise RuntimeError('FFmpeg no está disponible en PATH.')
@@ -45,7 +51,7 @@ class VideoExporter(QObject):
             if not self.cap.isOpened() or not math.isfinite(fps) or fps <= 0 or count <= 0:
                 raise RuntimeError('No se pudo determinar la duración del video.')
             self.fps = fps
-            self.total = max(1, round(count * 30 / fps))
+            self.total = max(1, round(count * self.output_fps / fps))
             self.temp = tempfile.TemporaryDirectory(dir=self.destination.parent)
             self.output = Path(self.temp.name) / 'export.mp4'
             self.log = open(Path(self.temp.name) / 'ffmpeg.log', 'w+b')
@@ -62,16 +68,17 @@ class VideoExporter(QObject):
             if not self.context.makeCurrent(self.surface):
                 raise RuntimeError('No se pudo activar OpenGL para exportar.')
             self.renderer.initializeGL()
-            self.fbo = QOpenGLFramebufferObject(1920, 1080)
+            self.fbo = QOpenGLFramebufferObject(self.width, self.height)
             if not self.fbo.isValid():
-                raise RuntimeError('Framebuffer Full HD no disponible.')
+                raise RuntimeError('Framebuffer de exportación no disponible.')
             self.context.doneCurrent()
             self.process = subprocess.Popen([
                 'ffmpeg', '-hide_banner', '-loglevel', 'error', '-y',
-                '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-s', '1920x1080', '-r', '30', '-i', '-',
-                '-i', self.source, '-map', '0:v:0', '-map', '1:a:0?',
-                '-c:v', 'libx264', '-preset', 'fast', '-crf', '18', '-pix_fmt', 'yuv420p',
-                '-c:a', 'aac', '-b:a', '192k', '-t', str(self.total / 30),
+                '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-s', f'{self.width}x{self.height}', '-r', str(self.output_fps), '-i', '-',
+                *(['-i', self.source] if self.include_audio else []),
+                '-map', '0:v:0', *(['-map', '1:a:0?'] if self.include_audio else ['-an']),
+                '-c:v', 'libx264', '-preset', 'fast', '-crf', str(self.crf), '-pix_fmt', 'yuv420p',
+                *(['-c:a', 'aac', '-b:a', '192k'] if self.include_audio else []), '-t', str(self.total / self.output_fps),
                 '-movflags', '+faststart', str(self.output)
             ], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=self.log,
                 creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
@@ -91,11 +98,16 @@ class VideoExporter(QObject):
                 self.cleanup()
                 self.finished.emit(str(self.destination))
                 return
-            target = int(self.index * self.fps / 30)
-            while self.source_index < target:
+            target = int(self.index * self.fps / self.output_fps)
+            while self.source_index < target and not self.source_ended:
                 ok, frame = self.cap.read()
                 if not ok:
-                    raise RuntimeError('El video terminó antes de la duración indicada.')
+                    remaining = self.total - self.index
+                    if self.frame is None or remaining > self.output_fps:
+                        raise RuntimeError('El video terminó antes de la duración indicada.')
+                    # Allow up to one second of metadata discrepancy at EOF.
+                    self.source_ended = True
+                    break
                 self.frame = frame
                 self.source_index += 1
             if not self.context.makeCurrent(self.surface):
@@ -103,10 +115,10 @@ class VideoExporter(QObject):
             try:
                 self.fbo.bind()
                 self.renderer.pending_frame = self.frame
-                self.renderer.draw_frame(1920, 1080)
+                self.renderer.draw_frame(self.width, self.height)
                 glPixelStorei(GL_PACK_ALIGNMENT, 1)
-                raw = glReadPixels(0, 0, 1920, 1080, GL_RGB, GL_UNSIGNED_BYTE)
-                data = np.frombuffer(raw, dtype=np.uint8).reshape(1080, 1920, 3)[::-1].tobytes()
+                raw = glReadPixels(0, 0, self.width, self.height, GL_RGB, GL_UNSIGNED_BYTE)
+                data = np.frombuffer(raw, dtype=np.uint8).reshape(self.height, self.width, 3)[::-1].tobytes()
             finally:
                 self.fbo.release()
                 self.context.doneCurrent()

@@ -1,5 +1,6 @@
 from audio_player import AudioPlayer
 from exporter import VideoExporter
+from export_dialog import ExportDialog
 import sys
 import time
 import math
@@ -473,6 +474,10 @@ class VideoToASCII(QMainWindow):
         if self.engine_selector.currentIndex() != 0:
             QMessageBox.information(self, "Exportar", "Selecciona GPU - OpenGL para exportar con los mismos ajustes visuales.")
             return
+        options_dialog = ExportDialog(self)
+        if not options_dialog.exec():
+            return
+        options = options_dialog.options()
         destination, _ = QFileDialog.getSaveFileName(
             self, "Exportar MP4", str(Path(self.video_path).with_name(Path(self.video_path).stem + "_ASCII.mp4")), "MP4 (*.mp4)"
         )
@@ -487,12 +492,12 @@ class VideoToASCII(QMainWindow):
         settings = {key: getattr(self.gpu_preview, key) for key in (
             "ascii_width", "zoom", "fit_mode", "colored", "remove_white", "brightness", "contrast", "saturation"
         )}
-        dialog = QProgressDialog("Exportando video ASCII en 1080p...", "Cancelar", 0, 100, self)
+        dialog = QProgressDialog(f"Exportando ASCII en {options['width']} × {options['height']} a {options['output_fps']} FPS...", "Cancelar", 0, 100, self)
         dialog.setWindowModality(Qt.WindowModality.WindowModal)
         dialog.setAutoClose(False)
         dialog.setAutoReset(False)
         dialog.setMinimumDuration(0)
-        exporter = VideoExporter(self.video_path, destination, settings, self)
+        exporter = VideoExporter(self.video_path, destination, settings, self, **options)
         self.exporter = exporter
         def finish(message, error=False):
             dialog.close()
