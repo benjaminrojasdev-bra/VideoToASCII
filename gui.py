@@ -1,8 +1,10 @@
-import time
-from renderer import ASCIIRenderer
+
 import sys
+import time
+import math
 import cv2
-import numpy as np
+
+from pathlib import Path
 
 from PySide6.QtWidgets import (
     QApplication,
@@ -14,13 +16,22 @@ from PySide6.QtWidgets import (
     QLabel,
     QFileDialog,
     QSlider,
-    QCheckBox
+    QCheckBox,
+    QComboBox,
+    QStackedWidget,
+    QFrame
 )
 
 from PySide6.QtCore import Qt, QTimer
-from PySide6.QtGui import QImage, QPixmap, QPainter, QFont, QColor, QFontMetrics
+from PySide6.QtGui import (
+    QPixmap,
+    QSurfaceFormat,
+    QShortcut,
+    QKeySequence
+)
 
-from converter import ASCII_CHARS
+from renderer import ASCIIRenderer
+from gpu_renderer import GPUASCIIRenderer
 
 
 class VideoToASCII(QMainWindow):
@@ -29,19 +40,28 @@ class VideoToASCII(QMainWindow):
         super().__init__()
 
         self.setWindowTitle("VideoToASCII")
-        self.resize(1100, 800)
+        self.resize(1250, 850)
 
         self.video = None
-        self.fps = 30
-        self.ascii_width = 100
         self.last_frame = None
 
-        self.timer = QTimer(self)
-        self.timer.timeout.connect(self.next_frame)
-        self.renderer = ASCIIRenderer(font_size=20)
+        self.fps = 30.0
+        self.total_frames = 0
+        self.speed = 1.0
+        self.ascii_width = 150
 
         self.frame_count = 0
         self.fps_start = time.perf_counter()
+
+        self.anchor_time = 0
+        self.anchor_frame = 0
+
+        self.renderer = ASCIIRenderer(font_size=12)
+
+        self.timer = QTimer(self)
+        self.timer.setTimerType(Qt.TimerType.PreciseTimer)
+        self.timer.timeout.connect(self.next_frame)
+
         self.create_interface()
 
     def create_interface(self):
@@ -50,108 +70,289 @@ class VideoToASCII(QMainWindow):
         self.setCentralWidget(container)
 
         layout = QVBoxLayout(container)
+        layout.setContentsMargins(16, 16, 16, 16)
+        layout.setSpacing(10)
+
+        # Encabezado
+
+        header = QHBoxLayout()
 
         title = QLabel("VideoToASCII")
-        title.setStyleSheet(
-            "font-size: 28px; font-weight: bold;"
-        )
+        title.setObjectName("title")
 
-        layout.addWidget(title)
+        header.addWidget(title)
+        header.addStretch()
+
+        self.engine_selector = QComboBox()
+        self.engine_selector.addItems([
+            "GPU - OpenGL",
+            "CPU - NumPy"
+        ])
+
+        header.addWidget(QLabel("Motor:"))
+        header.addWidget(self.engine_selector)
+
+        layout.addLayout(header)
+
+        # Selector de video
+
+        file_layout = QHBoxLayout()
 
         self.file_label = QLabel("Ningún video seleccionado")
 
-        select_button = QPushButton("Seleccionar video")
-        select_button.clicked.connect(self.open_video)
+        open_button = QPushButton("Seleccionar video")
+        open_button.clicked.connect(self.open_video)
 
-        file_layout = QHBoxLayout()
         file_layout.addWidget(self.file_label, 1)
-        file_layout.addWidget(select_button)
+        file_layout.addWidget(open_button)
 
         layout.addLayout(file_layout)
 
-        self.preview = QLabel("Selecciona un video para comenzar")
-        self.preview.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.preview.setMinimumSize(400, 350)
-        self.preview.setStyleSheet(
-            "background-color: black; border-radius: 8px;"
+        # Motores de visualización
+
+        self.preview_stack = QStackedWidget()
+
+        self.gpu_preview = GPUASCIIRenderer()
+
+        self.cpu_preview = QLabel("Selecciona un video")
+        self.cpu_preview.setAlignment(
+            Qt.AlignmentFlag.AlignCenter
+        )
+        self.cpu_preview.setMinimumSize(400, 350)
+        self.cpu_preview.setStyleSheet(
+            "background-color: black;"
         )
 
-        layout.addWidget(self.preview, 1)
+        self.preview_stack.addWidget(self.gpu_preview)
+        self.preview_stack.addWidget(self.cpu_preview)
+
+        layout.addWidget(self.preview_stack, 1)
+
+        # Barra de progreso
+
+        progress_layout = QHBoxLayout()
+
+        self.time_label = QLabel("00:00 / 00:00")
+
+        self.progress = QSlider(
+            Qt.Orientation.Horizontal
+        )
+
+        self.progress.setRange(0, 0)
+
+        self.progress.sliderPressed.connect(
+            self.start_seek
+        )
+
+        self.progress.sliderReleased.connect(
+            self.finish_seek
+        )
+
+        progress_layout.addWidget(self.progress, 1)
+        progress_layout.addWidget(self.time_label)
+
+        layout.addLayout(progress_layout)
+
+        # Controles de reproducción
 
         controls = QHBoxLayout()
 
-        play_button = QPushButton("Reproducir")
-        play_button.clicked.connect(self.play_video)
+        buttons = [
+            ("Reproducir", self.play_video),
+            ("Pausar", self.pause_video),
+            ("Detener", self.stop_video),
+            ("Pantalla completa", self.toggle_fullscreen)
+        ]
 
-        pause_button = QPushButton("Pausar")
-        pause_button.clicked.connect(self.pause_video)
+        for text, action in buttons:
 
-        stop_button = QPushButton("Detener")
-        stop_button.clicked.connect(self.stop_video)
+            button = QPushButton(text)
+            button.clicked.connect(action)
 
-        controls.addWidget(play_button)
-        controls.addWidget(pause_button)
-        controls.addWidget(stop_button)
+            controls.addWidget(button)
+
+        self.speed_selector = QComboBox()
+
+        self.speed_selector.addItems([
+            "0.25x",
+            "0.5x",
+            "0.75x",
+            "1.0x",
+            "1.25x",
+            "1.5x",
+            "2.0x"
+        ])
+
+        self.speed_selector.setCurrentText("1.0x")
+
+        self.speed_selector.currentTextChanged.connect(
+            self.change_speed
+        )
+
+        controls.addWidget(self.speed_selector)
 
         layout.addLayout(controls)
 
-        self.quality_label = QLabel("Resolución: 100 caracteres")
-        layout.addWidget(self.quality_label)
+        # Configuración visual
 
-        self.quality_slider = QSlider(Qt.Orientation.Horizontal)
-        self.quality_slider.setRange(40, 200)
-        self.quality_slider.setValue(100)
-        self.quality_slider.valueChanged.connect(self.change_quality)
+        settings = QFrame()
+        settings.setObjectName("settings")
 
-        layout.addWidget(self.quality_slider)
+        settings_layout = QVBoxLayout(settings)
+
+        self.quality_slider = self.create_slider(
+            settings_layout,
+            "Resolución",
+            40, 400, 150,
+            self.change_quality
+        )
+
+        self.brightness_slider = self.create_slider(
+            settings_layout,
+            "Brillo",
+            25, 200, 100,
+            self.update_settings
+        )
+
+        self.contrast_slider = self.create_slider(
+            settings_layout,
+            "Contraste",
+            25, 250, 100,
+            self.update_settings
+        )
+
+        self.saturation_slider = self.create_slider(
+            settings_layout,
+            "Saturación",
+            0, 200, 100,
+            self.update_settings
+        )
 
         options = QHBoxLayout()
 
         self.color_checkbox = QCheckBox("Colores RGB")
         self.color_checkbox.setChecked(True)
-        self.color_checkbox.toggled.connect(self.refresh_preview)
 
-        self.loop_checkbox = QCheckBox("Reproducción en bucle")
+        self.loop_checkbox = QCheckBox("Bucle")
         self.loop_checkbox.setChecked(True)
+
+        self.white_checkbox = QCheckBox("Ocultar blanco")
+
+        self.color_checkbox.toggled.connect(
+            self.update_settings
+        )
+
+        self.white_checkbox.toggled.connect(
+            self.update_settings
+        )
+
+        reset_button = QPushButton("Restablecer")
+        reset_button.clicked.connect(self.reset_settings)
 
         options.addWidget(self.color_checkbox)
         options.addWidget(self.loop_checkbox)
+        options.addWidget(self.white_checkbox)
         options.addStretch()
+        options.addWidget(reset_button)
 
-        layout.addLayout(options)
+        settings_layout.addLayout(options)
 
-        self.status = QLabel("Listo")
+        layout.addWidget(settings)
+
+        # Estado
+
+        self.status = QLabel("Listo - Motor GPU")
         layout.addWidget(self.status)
 
+        self.engine_selector.currentIndexChanged.connect(
+            self.change_engine
+        )
+
+        self.escape_shortcut = QShortcut(
+            QKeySequence("Escape"), self
+        )
+
+        self.escape_shortcut.activated.connect(
+            self.exit_fullscreen
+        )
+
+        self.apply_styles()
+        self.update_settings()
+
+    def create_slider(
+        self, layout, name,
+        minimum, maximum, value, callback
+    ):
+
+        row = QHBoxLayout()
+
+        label = QLabel(name)
+        label.setMinimumWidth(100)
+
+        slider = QSlider(Qt.Orientation.Horizontal)
+
+        slider.setRange(minimum, maximum)
+        slider.setValue(value)
+
+        value_label = QLabel(str(value))
+        value_label.setMinimumWidth(40)
+
+        slider.valueChanged.connect(
+            lambda v: value_label.setText(str(v))
+        )
+
+        slider.valueChanged.connect(callback)
+
+        row.addWidget(label)
+        row.addWidget(slider, 1)
+        row.addWidget(value_label)
+
+        layout.addLayout(row)
+
+        return slider
+
+    def apply_styles(self):
+
         self.setStyleSheet("""
-            QMainWindow, QWidget {
-                background-color: #15171c;
-                color: #eeeeee;
+            QWidget {
+                background-color: #111318;
+                color: #e5e7eb;
                 font-size: 14px;
             }
 
-            QPushButton {
-                background-color: #303641;
-                border: 1px solid #454c59;
+            QLabel#title {
+                font-size: 28px;
+                font-weight: bold;
+            }
+
+            QFrame#settings {
+                background-color: #191d25;
+                border: 1px solid #303642;
+                border-radius: 8px;
+            }
+
+            QPushButton, QComboBox {
+                background-color: #252b36;
+                border: 1px solid #3b4352;
                 border-radius: 6px;
-                padding: 10px 18px;
+                padding: 8px 14px;
             }
 
             QPushButton:hover {
-                background-color: #454e60;
+                background-color: #364152;
             }
 
             QSlider::groove:horizontal {
-                height: 6px;
-                background: #343944;
-                border-radius: 3px;
+                background: #343b48;
+                height: 5px;
+                border-radius: 2px;
             }
 
             QSlider::handle:horizontal {
                 background: #60a5fa;
-                width: 16px;
+                width: 14px;
                 margin: -5px 0;
-                border-radius: 8px;
+                border-radius: 7px;
             }
         """)
 
@@ -160,7 +361,7 @@ class VideoToASCII(QMainWindow):
         path, _ = QFileDialog.getOpenFileName(
             self,
             "Seleccionar video",
-            "",
+            str(Path(__file__).parent / "videos"),
             "Videos (*.mp4 *.avi *.mov *.mkv *.webm)"
         )
 
@@ -170,6 +371,7 @@ class VideoToASCII(QMainWindow):
         new_video = cv2.VideoCapture(path)
 
         if not new_video.isOpened():
+
             new_video.release()
             self.status.setText("Error al abrir el video")
             return
@@ -182,25 +384,49 @@ class VideoToASCII(QMainWindow):
         self.video = new_video
 
         fps = self.video.get(cv2.CAP_PROP_FPS)
-        self.fps = fps if fps > 0 else 30
 
-        self.file_label.setText(path)
-        self.status.setText("Video cargado correctamente")
+        self.fps = (
+            fps if math.isfinite(fps) and fps > 0
+            else 30.0
+        )
+
+        self.total_frames = max(
+            0,
+            int(self.video.get(cv2.CAP_PROP_FRAME_COUNT))
+        )
+
+        self.progress.setRange(
+            0, max(0, self.total_frames - 1)
+        )
+
+        self.progress.setValue(0)
+        self.last_frame = None
+
+        self.file_label.setText(Path(path).name)
 
         self.play_video()
 
     def play_video(self):
 
-        if self.video is not None:
+        if self.video is None:
+            return
 
-            self.frame_count = 0
-            self.fps_start = time.perf_counter()
+        self.frame_count = 0
+        self.fps_start = time.perf_counter()
 
-            self.timer.start(
-                max(1, round(1000 / self.fps))
-            )
+        self.anchor_time = time.perf_counter()
 
-            self.status.setText("Reproduciendo")
+        self.anchor_frame = int(
+            self.video.get(cv2.CAP_PROP_POS_FRAMES)
+        )
+
+        interval = max(
+            1, round(1000 / (self.fps * self.speed))
+        )
+
+        self.timer.start(interval)
+
+        self.status.setText("Reproduciendo")
 
     def pause_video(self):
 
@@ -212,48 +438,150 @@ class VideoToASCII(QMainWindow):
         self.timer.stop()
 
         if self.video is not None:
+
             self.video.set(cv2.CAP_PROP_POS_FRAMES, 0)
 
-        self.last_frame = None
-        self.preview.clear()
-        self.preview.setText("Reproducción detenida")
+            success, frame = self.video.read()
+
+            if success:
+                self.last_frame = frame
+                self.render_frame(frame)
+
+            self.video.set(cv2.CAP_PROP_POS_FRAMES, 0)
+
+        self.progress.setValue(0)
+        self.update_time(0)
         self.status.setText("Detenido")
+
+    def change_speed(self, text):
+
+        self.speed = float(text.replace("x", ""))
+
+        if self.timer.isActive():
+            self.play_video()
 
     def change_quality(self, value):
 
         self.ascii_width = value
+        self.update_settings()
 
-        self.quality_label.setText(
-            f"Resolución: {value} caracteres"
+    def change_engine(self, index):
+
+        self.preview_stack.setCurrentIndex(index)
+
+        self.update_settings()
+
+        engine = "GPU" if index == 0 else "CPU"
+
+        self.status.setText(f"Motor activo: {engine}")
+
+    def update_settings(self, *_):
+
+        self.gpu_preview.ascii_width = self.ascii_width
+
+        self.gpu_preview.colored = (
+            self.color_checkbox.isChecked()
         )
 
-        self.refresh_preview()
+        self.gpu_preview.remove_white = (
+            self.white_checkbox.isChecked()
+        )
 
-    def refresh_preview(self, *_):
+        self.gpu_preview.brightness = (
+            self.brightness_slider.value() / 100
+        )
+
+        self.gpu_preview.contrast = (
+            self.contrast_slider.value() / 100
+        )
+
+        self.gpu_preview.saturation = (
+            self.saturation_slider.value() / 100
+        )
+
+        gpu_active = self.engine_selector.currentIndex() == 0
+
+        self.brightness_slider.setEnabled(gpu_active)
+        self.contrast_slider.setEnabled(gpu_active)
+        self.saturation_slider.setEnabled(gpu_active)
+        self.white_checkbox.setEnabled(gpu_active)
 
         if self.last_frame is not None:
-            self.render_ascii(self.last_frame)
+            self.render_frame(self.last_frame)
+
+    def reset_settings(self):
+
+        self.quality_slider.setValue(150)
+        self.brightness_slider.setValue(100)
+        self.contrast_slider.setValue(100)
+        self.saturation_slider.setValue(100)
+
+        self.color_checkbox.setChecked(True)
+        self.white_checkbox.setChecked(False)
 
     def next_frame(self):
 
         if self.video is None:
             return
 
+        elapsed = time.perf_counter() - self.anchor_time
+
+        target = self.anchor_frame + int(
+            elapsed * self.fps * self.speed
+        )
+
+        current = int(
+            self.video.get(cv2.CAP_PROP_POS_FRAMES)
+        )
+
+        # Saltar fotogramas si la reproducción se atrasa.
+
+        if target > current + 1:
+
+            frames_to_skip = min(target - current, 10)
+
+            for _ in range(frames_to_skip):
+
+                if not self.video.grab():
+                    break
+
         success, frame = self.video.read()
 
         if not success:
 
             if self.loop_checkbox.isChecked():
-                self.video.set(cv2.CAP_PROP_POS_FRAMES, 0)
+
+                self.video.set(
+                    cv2.CAP_PROP_POS_FRAMES, 0
+                )
+
+                self.anchor_time = time.perf_counter()
+                self.anchor_frame = 0
+
                 success, frame = self.video.read()
 
             if not success:
+
                 self.timer.stop()
                 self.status.setText("Video finalizado")
                 return
 
         self.last_frame = frame
-        self.render_ascii(frame)
+
+        self.render_frame(frame)
+
+        position = max(
+            0,
+            int(
+                self.video.get(cv2.CAP_PROP_POS_FRAMES)
+            ) - 1
+        )
+
+        if not self.progress.isSliderDown():
+            self.progress.setValue(position)
+
+        self.update_time(position)
+
         self.frame_count += 1
 
         now = time.perf_counter()
@@ -263,37 +591,109 @@ class VideoToASCII(QMainWindow):
 
             real_fps = self.frame_count / elapsed
 
+            engine = (
+                "GPU"
+                if self.engine_selector.currentIndex() == 0
+                else "CPU"
+            )
+
             self.status.setText(
-                f"FPS reales: {real_fps:.1f} | "
-                f"FPS objetivo: {self.fps:.1f} | "
+                f"Motor: {engine} | "
+                f"FPS procesados: {real_fps:.1f} | "
+                f"Objetivo: {self.fps * self.speed:.1f} | "
                 f"Resolución: {self.ascii_width}"
             )
 
             self.frame_count = 0
             self.fps_start = now
 
-    def render_ascii(self, frame):
+    def render_frame(self, frame):
 
-        image = self.renderer.render(
-            frame,
-            width=self.ascii_width,
-            colored=self.color_checkbox.isChecked()
+        if self.engine_selector.currentIndex() == 0:
+
+            self.gpu_preview.set_frame(frame)
+
+        else:
+
+            image = self.renderer.render(
+                frame,
+                width=self.ascii_width,
+                colored=self.color_checkbox.isChecked()
+            )
+
+            pixmap = QPixmap.fromImage(image)
+
+            pixmap = pixmap.scaled(
+                self.cpu_preview.size(),
+                Qt.AspectRatioMode.KeepAspectRatio,
+                Qt.TransformationMode.SmoothTransformation
+            )
+
+            self.cpu_preview.setPixmap(pixmap)
+
+    def start_seek(self):
+
+        self.was_playing = self.timer.isActive()
+        self.timer.stop()
+
+    def finish_seek(self):
+
+        if self.video is None:
+            return
+
+        position = self.progress.value()
+
+        self.video.set(
+            cv2.CAP_PROP_POS_FRAMES, position
         )
 
-        pixmap = QPixmap.fromImage(image)
+        success, frame = self.video.read()
 
-        scaled = pixmap.scaled(
-            self.preview.size(),
-            Qt.AspectRatioMode.KeepAspectRatio,
-            Qt.TransformationMode.FastTransformation
+        if success:
+
+            self.last_frame = frame
+            self.render_frame(frame)
+
+        self.update_time(position)
+
+        if getattr(self, "was_playing", False):
+            self.play_video()
+
+    def update_time(self, position):
+
+        current = position / self.fps
+        duration = self.total_frames / self.fps
+
+        def format_time(seconds):
+
+            minutes = int(seconds // 60)
+            seconds = int(seconds % 60)
+
+            return f"{minutes:02d}:{seconds:02d}"
+
+        self.time_label.setText(
+            f"{format_time(current)} / "
+            f"{format_time(duration)}"
         )
 
-        self.preview.setPixmap(scaled)
+    def toggle_fullscreen(self):
+
+        if self.isFullScreen():
+            self.showNormal()
+        else:
+            self.showFullScreen()
+
+    def exit_fullscreen(self):
+
+        if self.isFullScreen():
+            self.showNormal()
 
     def resizeEvent(self, event):
 
         super().resizeEvent(event)
-        self.refresh_preview()
+
+        if self.last_frame is not None:
+            self.render_frame(self.last_frame)
 
     def closeEvent(self, event):
 
@@ -306,6 +706,16 @@ class VideoToASCII(QMainWindow):
 
 
 if __name__ == "__main__":
+
+    fmt = QSurfaceFormat()
+
+    fmt.setVersion(3, 3)
+
+    fmt.setProfile(
+        QSurfaceFormat.OpenGLContextProfile.CoreProfile
+    )
+
+    QSurfaceFormat.setDefaultFormat(fmt)
 
     app = QApplication(sys.argv)
 
