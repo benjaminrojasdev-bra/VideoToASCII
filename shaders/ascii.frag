@@ -14,6 +14,9 @@ uniform bool classicRamp;
 uniform bool matrixStyle;
 uniform bool wordStyle;
 uniform bool removeWhite;
+uniform bool removeBlack;
+uniform float whiteThreshold;
+uniform float blackThreshold;
 
 uniform float brightness;
 uniform float contrast;
@@ -36,8 +39,13 @@ void main()
     );
 
     if (removeWhite &&
-        min(min(color.r, color.g), color.b) > 0.90)
+        min(min(color.r, color.g), color.b) > whiteThreshold)
     {
+        FragColor = vec4(0.0, 0.0, 0.0, 1.0);
+        return;
+    }
+
+    if (removeBlack && max(max(color.r, color.g), color.b) < blackThreshold) {
         FragColor = vec4(0.0, 0.0, 0.0, 1.0);
         return;
     }

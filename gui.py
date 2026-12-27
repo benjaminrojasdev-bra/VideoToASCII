@@ -1,6 +1,7 @@
 from audio_player import AudioPlayer
 from exporter import VideoExporter
 from export_dialog import ExportDialog
+import json
 import sys
 import time
 import math
@@ -24,7 +25,7 @@ from PySide6.QtWidgets import (
     QFrame,
     QSplitter,
     QScrollArea,
-    QSizePolicy, QProgressDialog, QMessageBox, QLineEdit
+    QSizePolicy, QProgressDialog, QMessageBox, QLineEdit, QInputDialog
 )
 
 from PySide6.QtCore import Qt, QTimer, QEvent, QSettings
@@ -175,6 +176,16 @@ class VideoToASCII(QMainWindow):
         heading.setObjectName("heading")
 
         settings_layout.addWidget(heading)
+        settings_layout.addWidget(QLabel("Presets visuales"))
+        self.preset_selector = QComboBox()
+        settings_layout.addWidget(self.preset_selector)
+        preset_buttons = QHBoxLayout()
+        for label, handler in (("Guardar", self.save_preset), ("Aplicar", self.apply_preset), ("Eliminar", self.delete_preset)):
+            button = QPushButton(label)
+            button.clicked.connect(handler)
+            preset_buttons.addWidget(button)
+        settings_layout.addLayout(preset_buttons)
+        self.refresh_presets()
 
         settings_layout.addWidget(QLabel("Motor gráfico"))
 
@@ -276,12 +287,16 @@ class VideoToASCII(QMainWindow):
         self.update_color_label(style)
 
         self.white_checkbox = QCheckBox("Ocultar blanco")
+        self.black_checkbox = QCheckBox("Ocultar negro")
 
         self.loop_checkbox = QCheckBox("Repetir video")
         self.loop_checkbox.setChecked(True)
 
         settings_layout.addWidget(self.color_checkbox)
         settings_layout.addWidget(self.white_checkbox)
+        self.white_threshold_slider = self.create_slider(settings_layout, "Umbral blanco", 50, 100, 90)
+        settings_layout.addWidget(self.black_checkbox)
+        self.black_threshold_slider = self.create_slider(settings_layout, "Umbral negro", 0, 50, 10)
         settings_layout.addWidget(self.loop_checkbox)
 
         reset_button = QPushButton("Restablecer ajustes")
@@ -396,7 +411,7 @@ class VideoToASCII(QMainWindow):
             self.zoom_slider,
             self.brightness_slider,
             self.contrast_slider,
-            self.saturation_slider
+            self.saturation_slider, self.white_threshold_slider, self.black_threshold_slider
         ]:
             slider.valueChanged.connect(
                 self.update_settings
@@ -418,9 +433,8 @@ class VideoToASCII(QMainWindow):
             self.update_settings
         )
 
-        self.white_checkbox.toggled.connect(
-            self.update_settings
-        )
+        self.white_checkbox.toggled.connect(self.update_settings)
+        self.black_checkbox.toggled.connect(self.update_settings)
 
         self.shortcuts = []
 
@@ -542,7 +556,7 @@ class VideoToASCII(QMainWindow):
         self.pause_video()
         settings = {key: getattr(self.gpu_preview, key) for key in (
             "ascii_width", "zoom", "fit_mode", "colored", "remove_white", "brightness", "contrast", "saturation",
-            "style", "custom_chars"
+            "style", "custom_chars", "remove_black", "white_threshold", "black_threshold"
         )}
         dialog = QProgressDialog(f"Exportando ASCII en {options['width']} × {options['height']} a {options['output_fps']} FPS...", "Cancelar", 0, 100, self)
         dialog.setWindowModality(Qt.WindowModality.WindowModal)
@@ -697,6 +711,72 @@ class VideoToASCII(QMainWindow):
         self.preview_stack.setCurrentIndex(index)
         self.update_settings()
 
+    def read_presets(self):
+        try:
+            data = json.loads(self.preferences.value('presets/data', '{}', type=str))
+            return data if isinstance(data, dict) else {}
+        except (ValueError, TypeError):
+            return {}
+
+    def refresh_presets(self, selected=None):
+        current = selected or self.preset_selector.currentText()
+        self.preset_selector.clear()
+        self.preset_selector.addItems(sorted(self.read_presets(), key=str.casefold))
+        index = self.preset_selector.findText(current)
+        if index >= 0:
+            self.preset_selector.setCurrentIndex(index)
+
+    def preset_widgets(self):
+        return {'resolution': self.quality_slider, 'zoom': self.zoom_slider,
+                'brightness': self.brightness_slider, 'contrast': self.contrast_slider,
+                'saturation': self.saturation_slider, 'white_threshold': self.white_threshold_slider,
+                'black_threshold': self.black_threshold_slider}
+
+    def save_preset(self):
+        name, ok = QInputDialog.getText(self, 'Guardar preset', 'Nombre del preset:')
+        name = name.strip()
+        if not ok or not name:
+            return
+        presets = self.read_presets()
+        if name in presets and QMessageBox.question(self, 'Reemplazar preset', f'¿Reemplazar «{name}»?') != QMessageBox.StandardButton.Yes:
+            return
+        data = {key: widget.value() for key, widget in self.preset_widgets().items()}
+        data.update(style=self.style_selector.currentData(), custom=self.custom_chars.text(), word=self.word_input.text(),
+                    fit=self.fit_selector.currentIndex(), color=self.color_checkbox.isChecked(),
+                    white=self.white_checkbox.isChecked(), black=self.black_checkbox.isChecked())
+        presets[name] = data
+        self.preferences.setValue('presets/data', json.dumps(presets, ensure_ascii=False))
+        self.preferences.sync()
+        self.refresh_presets(name)
+
+    def apply_preset(self):
+        data = self.read_presets().get(self.preset_selector.currentText())
+        if not isinstance(data, dict):
+            return
+        self.style_selector.setCurrentIndex(max(0, self.style_selector.findData(data.get('style', 'classic'))))
+        self.custom_chars.setText(str(data.get('custom', DEFAULT_CUSTOM)))
+        self.word_input.setText(str(data.get('word', 'gato')))
+        for key, widget in self.preset_widgets().items():
+            if key in data:
+                widget.setValue(int(data[key]))
+        self.fit_selector.setCurrentIndex(int(data.get('fit', 0)))
+        self.color_checkbox.setChecked(bool(data.get('color', True)))
+        self.white_checkbox.setChecked(bool(data.get('white', False)))
+        self.black_checkbox.setChecked(bool(data.get('black', False)))
+        self.update_settings()
+
+    def delete_preset(self):
+        name = self.preset_selector.currentText()
+        presets = self.read_presets()
+        if name not in presets:
+            return
+        if QMessageBox.question(self, 'Eliminar preset', f'¿Eliminar «{name}»?') != QMessageBox.StandardButton.Yes:
+            return
+        del presets[name]
+        self.preferences.setValue('presets/data', json.dumps(presets, ensure_ascii=False))
+        self.preferences.sync()
+        self.refresh_presets()
+
     @staticmethod
     def color_preference_key(style):
         return "styles/matrix_rgb" if style == "matrix" else "styles/normal_rgb"
@@ -743,6 +823,9 @@ class VideoToASCII(QMainWindow):
 
         gpu.colored = self.color_checkbox.isChecked()
         gpu.remove_white = self.white_checkbox.isChecked()
+        gpu.remove_black = self.black_checkbox.isChecked()
+        gpu.white_threshold = self.white_threshold_slider.value() / 100
+        gpu.black_threshold = self.black_threshold_slider.value() / 100
 
         gpu.brightness = self.brightness_slider.value() / 100
         gpu.contrast = self.contrast_slider.value() / 100
@@ -756,7 +839,7 @@ class VideoToASCII(QMainWindow):
             self.brightness_slider,
             self.contrast_slider,
             self.saturation_slider,
-            self.white_checkbox
+            self.white_checkbox, self.black_checkbox, self.white_threshold_slider, self.black_threshold_slider
         ]:
             control.setEnabled(gpu_active)
 
@@ -775,6 +858,9 @@ class VideoToASCII(QMainWindow):
         self.style_selector.setCurrentIndex(0)
         self.color_checkbox.setChecked(True)
         self.white_checkbox.setChecked(False)
+        self.black_checkbox.setChecked(False)
+        self.white_threshold_slider.setValue(90)
+        self.black_threshold_slider.setValue(10)
 
     def next_frame(self):
 

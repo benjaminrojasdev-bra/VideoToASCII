@@ -24,6 +24,9 @@ class GPUASCIIRenderer(QOpenGLWidget):
         self.ascii_width = 100
         self.colored = True
         self.remove_white = False
+        self.remove_black = False
+        self.white_threshold = 0.90
+        self.black_threshold = 0.10
 
         self.brightness = 1.0
         self.contrast = 1.0
@@ -374,6 +377,10 @@ class GPUASCIIRenderer(QOpenGLWidget):
             uniform("removeWhite"),
             int(self.remove_white)
         )
+
+        glUniform1i(uniform("removeBlack"), int(self.remove_black))
+        glUniform1f(uniform("whiteThreshold"), self.white_threshold)
+        glUniform1f(uniform("blackThreshold"), self.black_threshold)
 
         glUniform1f(
             uniform("brightness"),
