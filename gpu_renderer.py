@@ -10,7 +10,7 @@ from PySide6.QtGui import QPainter, QImage, QFont, QFontMetrics, QColor
 from OpenGL.GL import *
 from OpenGL.GL.shaders import compileProgram, compileShader
 
-from converter import ASCII_CHARS
+from ascii_styles import DEFAULT_CUSTOM, atlas_key, geometric_mask
 
 
 class GPUASCIIRenderer(QOpenGLWidget):
@@ -31,11 +31,14 @@ class GPUASCIIRenderer(QOpenGLWidget):
         self.zoom = 1.0
         self.fit_mode = "fit"
 
+        self.style = "classic"
+        self.custom_chars = DEFAULT_CUSTOM
+        self._atlas_key = None
         self.program = None
 
         self.setMinimumSize(400, 350)
 
-    def create_atlas(self):
+    def create_atlas(self, chars):
 
         font = QFont("Consolas")
         font.setPixelSize(32)
@@ -51,7 +54,7 @@ class GPUASCIIRenderer(QOpenGLWidget):
         self.char_height = metrics.height()
 
         image = QImage(
-            self.char_width * len(ASCII_CHARS),
+            self.char_width * len(chars),
             self.char_height,
             QImage.Format.Format_RGB32
         )
@@ -62,7 +65,9 @@ class GPUASCIIRenderer(QOpenGLWidget):
         painter.setFont(font)
         painter.setPen(QColor("white"))
 
-        for i, char in enumerate(ASCII_CHARS):
+        for i, char in enumerate(chars):
+            if char in "░▒▓█" or 0x2800 <= ord(char) <= 0x28FF:
+                continue
             painter.drawText(
                 i * self.char_width,
                 metrics.ascent(),
@@ -83,9 +88,13 @@ class GPUASCIIRenderer(QOpenGLWidget):
             image.bytesPerLine()
         )
 
-        return np.ascontiguousarray(
-            pixels[:, :image.width()]
-        )
+        # Own the memory after the temporary QImage is destroyed.
+        atlas = pixels[:, :image.width()].copy(order="C")
+        for i, char in enumerate(chars):
+            mask = geometric_mask(char, self.char_width, self.char_height)
+            if mask is not None:
+                atlas[:, i * self.char_width:(i + 1) * self.char_width] = mask
+        return atlas
 
     def initializeGL(self):
 
@@ -162,15 +171,21 @@ class GPUASCIIRenderer(QOpenGLWidget):
 
         self.configure_texture(GL_LINEAR)
 
-        atlas = self.create_atlas()
+        self._atlas_key = None
+        self.ensure_atlas()
 
-        glBindTexture(
-            GL_TEXTURE_2D,
-            self.atlas_texture
-        )
+        glBindVertexArray(0)
 
+    def ensure_atlas(self):
+        # Called only with the preview or export OpenGL context current.
+        key = atlas_key(self.style, self.custom_chars)
+        if key == self._atlas_key:
+            return
+        atlas = self.create_atlas(key[1])
+        glActiveTexture(GL_TEXTURE1)
+        glBindTexture(GL_TEXTURE_2D, self.atlas_texture)
         self.configure_texture(GL_LINEAR)
-
+        glPixelStorei(GL_UNPACK_ALIGNMENT, 1)
         glTexImage2D(
             GL_TEXTURE_2D,
             0,
@@ -183,7 +198,7 @@ class GPUASCIIRenderer(QOpenGLWidget):
             atlas
         )
 
-        glBindVertexArray(0)
+        self._atlas_key = key
 
     def configure_texture(self, filtering):
 
@@ -226,6 +241,8 @@ class GPUASCIIRenderer(QOpenGLWidget):
 
         if self.program is None:
             return
+
+        self.ensure_atlas()
 
         if self.pending_frame is not None:
 
@@ -341,8 +358,12 @@ class GPUASCIIRenderer(QOpenGLWidget):
 
         glUniform1f(
             uniform("glyphCount"),
-            len(ASCII_CHARS)
+            len(self._atlas_key[1])
         )
+
+        glUniform1i(uniform("classicRamp"), int(self.style == "classic"))
+        glUniform1i(uniform("matrixStyle"), int(self.style == "matrix"))
+        glUniform1i(uniform("wordStyle"), int(self.style == "word"))
 
         glUniform1i(
             uniform("colored"),

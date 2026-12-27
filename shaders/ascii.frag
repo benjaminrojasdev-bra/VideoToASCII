@@ -10,6 +10,9 @@ uniform vec2 gridSize;
 uniform float glyphCount;
 
 uniform bool colored;
+uniform bool classicRamp;
+uniform bool matrixStyle;
+uniform bool wordStyle;
 uniform bool removeWhite;
 
 uniform float brightness;
@@ -55,20 +58,31 @@ void main()
         vec3(0.299, 0.587, 0.114)
     );
 
-    float glyph = floor(
-        luminance * (glyphCount - 1.0)
-    );
+    float level = luminance * (glyphCount - 1.0);
+    float glyph = clamp(floor(level + (classicRamp ? 0.0 : 0.5)),
+                        0.0, glyphCount - 1.0);
+
+    if (wordStyle) glyph = mod(cell.x, glyphCount);
 
     vec2 atlasUV = vec2(
         (glyph + localUV.x) / glyphCount,
         localUV.y
     );
 
+    // Avoid linear filtering between adjacent glyphs for the new ramps.
+    if (!classicRamp) {
+        vec2 halfTexel = 0.5 / vec2(textureSize(glyphAtlas, 0));
+        atlasUV.x = clamp(atlasUV.x, glyph / glyphCount + halfTexel.x,
+                          (glyph + 1.0) / glyphCount - halfTexel.x);
+        atlasUV.y = clamp(atlasUV.y, halfTexel.y, 1.0 - halfTexel.y);
+    }
     float mask = texture(glyphAtlas, atlasUV).r;
+
+    if (wordStyle && !colored) mask *= luminance;
 
     vec3 finalColor = colored
         ? color * mask
-        : vec3(mask);
+        : (matrixStyle ? vec3(38.0, 255.0, 89.0) / 255.0 * mask : vec3(mask));
 
     FragColor = vec4(finalColor, 1.0);
 }

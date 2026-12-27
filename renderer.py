@@ -10,7 +10,7 @@ from PySide6.QtGui import (
     QColor
 )
 
-from converter import ASCII_CHARS
+from ascii_styles import (DEFAULT_CUSTOM, MATRIX_RGB, atlas_key, geometric_mask, ramp_indices)
 
 
 class ASCIIRenderer:
@@ -34,13 +34,27 @@ class ASCIIRenderer:
         self.char_height = metrics.height()
         self.ascent = metrics.ascent()
 
-        self.atlas = self.create_atlas()
+        self.style = "classic"
+        self.custom_chars = DEFAULT_CUSTOM
+        self._atlas_key = None
+        self.ensure_atlas()
 
-    def create_atlas(self):
+    def ensure_atlas(self):
+        key = atlas_key(self.style, self.custom_chars)
+        if key != self._atlas_key:
+            self.atlas = self.create_atlas(key[1])
+            self._atlas_key = key
+
+    def create_atlas(self, chars):
 
         glyphs = []
 
-        for char in ASCII_CHARS:
+        for char in chars:
+
+            mask = geometric_mask(char, self.char_width, self.char_height)
+            if mask is not None:
+                glyphs.append(mask)
+                continue
 
             image = QImage(
                 self.char_width,
@@ -84,6 +98,7 @@ class ASCIIRenderer:
 
     def render(self, frame, width=100, colored=True):
 
+        self.ensure_atlas()
         original_height, original_width = frame.shape[:2]
 
         height = max(
@@ -106,13 +121,14 @@ class ASCIIRenderer:
             cv2.COLOR_BGR2GRAY
         )
 
-        indices = (
-            gray.astype(np.uint16)
-            * (len(ASCII_CHARS) - 1)
-            // 255
-        )
+        if self.style == "word":
+            indices = np.broadcast_to(np.arange(width) % len(self.atlas), (height, width))
+        else:
+            indices = ramp_indices(gray, len(self.atlas), self.style == "classic")
 
         masks = self.atlas[indices]
+        if self.style == "word" and not colored:
+            masks = (masks.astype(np.uint16) * gray[:, :, None, None] // 255).astype(np.uint8)
 
         if colored:
 
@@ -126,6 +142,10 @@ class ASCIIRenderer:
                 * colors[:, :, None, None, :]
                 // 255
             ).astype(np.uint8)
+
+        elif self.style == "matrix":
+            pixels = (masks[..., None].astype(np.uint16)
+                      * np.array(MATRIX_RGB, dtype=np.uint16) // 255).astype(np.uint8)
 
         else:
 

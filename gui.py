@@ -24,10 +24,10 @@ from PySide6.QtWidgets import (
     QFrame,
     QSplitter,
     QScrollArea,
-    QSizePolicy, QProgressDialog, QMessageBox
+    QSizePolicy, QProgressDialog, QMessageBox, QLineEdit
 )
 
-from PySide6.QtCore import Qt, QTimer, QEvent
+from PySide6.QtCore import Qt, QTimer, QEvent, QSettings
 
 from PySide6.QtGui import (
     QPixmap,
@@ -36,6 +36,7 @@ from PySide6.QtGui import (
     QKeySequence
 )
 
+from ascii_styles import DEFAULT_CUSTOM, STYLE_LABELS
 from renderer import ASCIIRenderer
 from gpu_renderer import GPUASCIIRenderer
 
@@ -75,6 +76,7 @@ class VideoToASCII(QMainWindow):
         self.was_playing = False
         self.cinema_mode = False
 
+        self.preferences = QSettings("VideoToASCII", "VideoToASCII")
         self.renderer = ASCIIRenderer(font_size=12)
 
         self.timer = QTimer(self)
@@ -184,6 +186,47 @@ class VideoToASCII(QMainWindow):
 
         settings_layout.addWidget(self.engine_selector)
 
+        settings_layout.addWidget(QLabel("Estilo ASCII"))
+
+        self.style_selector = QComboBox()
+        for style, label in STYLE_LABELS:
+            self.style_selector.addItem(label, style)
+        saved_style = self.preferences.value("styles/selected", "classic", type=str)
+        index = self.style_selector.findData(saved_style)
+        self.style_selector.setCurrentIndex(max(0, index))
+        settings_layout.addWidget(self.style_selector)
+
+        self.custom_style_panel = QWidget()
+        custom_layout = QVBoxLayout(self.custom_style_panel)
+        custom_layout.setContentsMargins(0, 0, 0, 0)
+        custom_layout.setSpacing(4)
+        self.custom_chars = QLineEdit()
+        self.custom_chars.setMaxLength(64)
+        self.custom_chars.setPlaceholderText(DEFAULT_CUSTOM)
+        self.custom_chars.setText(self.preferences.value(
+            "styles/custom", DEFAULT_CUSTOM, type=str
+        ))
+        custom_layout.addWidget(self.custom_chars)
+        hint = QLabel("ASCII imprimible, de menor a mayor densidad. El espacio se agrega automáticamente.")
+        hint.setWordWrap(True)
+        custom_layout.addWidget(hint)
+        settings_layout.addWidget(self.custom_style_panel)
+        self.custom_style_panel.setVisible(self.style_selector.currentData() == "custom")
+
+        self.word_panel = QWidget()
+        word_layout = QVBoxLayout(self.word_panel)
+        word_layout.setContentsMargins(0, 0, 0, 0)
+        self.word_input = QLineEdit()
+        self.word_input.setMaxLength(64)
+        self.word_input.setPlaceholderText("gato")
+        self.word_input.setText(self.preferences.value("styles/word", "gato", type=str))
+        word_layout.addWidget(self.word_input)
+        word_hint = QLabel("La palabra se repite en orden en cada fila. Usa caracteres ASCII sin espacios.")
+        word_hint.setWordWrap(True)
+        word_layout.addWidget(word_hint)
+        settings_layout.addWidget(self.word_panel)
+        self.word_panel.setVisible(self.style_selector.currentData() == "word")
+
         settings_layout.addWidget(QLabel("Ajuste del video"))
 
         self.fit_selector = QComboBox()
@@ -226,7 +269,11 @@ class VideoToASCII(QMainWindow):
         )
 
         self.color_checkbox = QCheckBox("Colores RGB")
-        self.color_checkbox.setChecked(True)
+        style = self.style_selector.currentData()
+        self.color_checkbox.setChecked(self.preferences.value(
+            self.color_preference_key(style), style != "matrix", type=bool
+        ))
+        self.update_color_label(style)
 
         self.white_checkbox = QCheckBox("Ocultar blanco")
 
@@ -363,6 +410,10 @@ class VideoToASCII(QMainWindow):
             self.change_engine
         )
 
+        self.style_selector.currentIndexChanged.connect(self.change_style)
+        self.custom_chars.textChanged.connect(self.update_settings)
+        self.word_input.textChanged.connect(self.update_settings)
+
         self.color_checkbox.toggled.connect(
             self.update_settings
         )
@@ -490,7 +541,8 @@ class VideoToASCII(QMainWindow):
             return
         self.pause_video()
         settings = {key: getattr(self.gpu_preview, key) for key in (
-            "ascii_width", "zoom", "fit_mode", "colored", "remove_white", "brightness", "contrast", "saturation"
+            "ascii_width", "zoom", "fit_mode", "colored", "remove_white", "brightness", "contrast", "saturation",
+            "style", "custom_chars"
         )}
         dialog = QProgressDialog(f"Exportando ASCII en {options['width']} × {options['height']} a {options['output_fps']} FPS...", "Cancelar", 0, 100, self)
         dialog.setWindowModality(Qt.WindowModality.WindowModal)
@@ -645,11 +697,42 @@ class VideoToASCII(QMainWindow):
         self.preview_stack.setCurrentIndex(index)
         self.update_settings()
 
+    @staticmethod
+    def color_preference_key(style):
+        return "styles/matrix_rgb" if style == "matrix" else "styles/normal_rgb"
+
+    def update_color_label(self, style):
+        self.color_checkbox.setText(
+            "Colores RGB (si no, verde Matrix)" if style == "matrix" else "Colores RGB"
+        )
+
+    def change_style(self, *_):
+        style = self.style_selector.currentData()
+        self.custom_style_panel.setVisible(style == "custom")
+        self.word_panel.setVisible(style == "word")
+        self.update_color_label(style)
+        blocked = self.color_checkbox.blockSignals(True)
+        try:
+            self.color_checkbox.setChecked(self.preferences.value(
+                self.color_preference_key(style), style != "matrix", type=bool
+            ))
+        finally:
+            self.color_checkbox.blockSignals(blocked)
+        self.update_settings()
+
     def update_settings(self, *_):
 
         self.ascii_width = self.quality_slider.value()
 
         gpu = self.gpu_preview
+        style = self.style_selector.currentData()
+        custom = self.word_input.text() if style == "word" else self.custom_chars.text()
+        self.preferences.setValue("styles/selected", style)
+        self.preferences.setValue("styles/custom", self.custom_chars.text())
+        self.preferences.setValue("styles/word", self.word_input.text())
+        self.preferences.setValue(self.color_preference_key(style), self.color_checkbox.isChecked())
+        gpu.style = self.renderer.style = style
+        gpu.custom_chars = self.renderer.custom_chars = custom
 
         gpu.ascii_width = self.ascii_width
         gpu.zoom = self.zoom_slider.value() / 100
@@ -689,6 +772,7 @@ class VideoToASCII(QMainWindow):
         self.saturation_slider.setValue(100)
 
         self.fit_selector.setCurrentIndex(0)
+        self.style_selector.setCurrentIndex(0)
         self.color_checkbox.setChecked(True)
         self.white_checkbox.setChecked(False)
 
@@ -963,6 +1047,7 @@ class VideoToASCII(QMainWindow):
     def closeEvent(self, event):
         if self.exporter is not None:
             self.exporter.cancel()
+        self.preferences.sync()
         self.audio.stop()
         self.timer.stop()
 
