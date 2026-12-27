@@ -120,7 +120,7 @@ class VideoToASCII(QMainWindow):
         header.addWidget(title)
         header.addWidget(self.file_label, 1)
         header.addWidget(open_button)
-        export_button = QPushButton("Exportar MP4")
+        export_button = QPushButton("Exportar")
         export_button.clicked.connect(self.export_video)
         header.addWidget(export_button)
         header.addWidget(self.settings_button)
@@ -279,6 +279,8 @@ class VideoToASCII(QMainWindow):
             0, 200, 100
         )
 
+        self.glow_slider = self.create_slider(settings_layout, "Resplandor", 0, 200, 0)
+
         self.color_checkbox = QCheckBox("Colores RGB")
         style = self.style_selector.currentData()
         self.color_checkbox.setChecked(self.preferences.value(
@@ -411,7 +413,7 @@ class VideoToASCII(QMainWindow):
             self.zoom_slider,
             self.brightness_slider,
             self.contrast_slider,
-            self.saturation_slider, self.white_threshold_slider, self.black_threshold_slider
+            self.saturation_slider, self.glow_slider, self.white_threshold_slider, self.black_threshold_slider
         ]:
             slider.valueChanged.connect(
                 self.update_settings
@@ -451,6 +453,7 @@ class VideoToASCII(QMainWindow):
             self.shortcuts.append(shortcut)
 
         self.apply_styles()
+        self.restore_last_settings()
         self.update_settings()
 
     def create_slider(
@@ -543,20 +546,21 @@ class VideoToASCII(QMainWindow):
         if not options_dialog.exec():
             return
         options = options_dialog.options()
+        extension = options["output_format"]
         destination, _ = QFileDialog.getSaveFileName(
-            self, "Exportar MP4", str(Path(self.video_path).with_name(Path(self.video_path).stem + "_ASCII.mp4")), "MP4 (*.mp4)"
+            self, "Exportar " + extension.upper(), str(Path(self.video_path).with_name(Path(self.video_path).stem + "_ASCII." + extension)), extension.upper() + " (*." + extension + ")"
         )
         if not destination:
             return
-        if not destination.lower().endswith(".mp4"):
-            destination += ".mp4"
+        if not destination.lower().endswith("." + extension):
+            destination += "." + extension
         if Path(destination).resolve() == Path(self.video_path).resolve():
             QMessageBox.warning(self, "Exportar", "Elige un archivo diferente al original.")
             return
         self.pause_video()
         settings = {key: getattr(self.gpu_preview, key) for key in (
             "ascii_width", "zoom", "fit_mode", "colored", "remove_white", "brightness", "contrast", "saturation",
-            "style", "custom_chars", "remove_black", "white_threshold", "black_threshold"
+            "style", "custom_chars", "remove_black", "white_threshold", "black_threshold", "glow"
         )}
         dialog = QProgressDialog(f"Exportando ASCII en {options['width']} × {options['height']} a {options['output_fps']} FPS...", "Cancelar", 0, 100, self)
         dialog.setWindowModality(Qt.WindowModality.WindowModal)
@@ -730,7 +734,7 @@ class VideoToASCII(QMainWindow):
         return {'resolution': self.quality_slider, 'zoom': self.zoom_slider,
                 'brightness': self.brightness_slider, 'contrast': self.contrast_slider,
                 'saturation': self.saturation_slider, 'white_threshold': self.white_threshold_slider,
-                'black_threshold': self.black_threshold_slider}
+                'black_threshold': self.black_threshold_slider, 'glow': self.glow_slider}
 
     def save_preset(self):
         name, ok = QInputDialog.getText(self, 'Guardar preset', 'Nombre del preset:')
@@ -740,17 +744,24 @@ class VideoToASCII(QMainWindow):
         presets = self.read_presets()
         if name in presets and QMessageBox.question(self, 'Reemplazar preset', f'¿Reemplazar «{name}»?') != QMessageBox.StandardButton.Yes:
             return
-        data = {key: widget.value() for key, widget in self.preset_widgets().items()}
-        data.update(style=self.style_selector.currentData(), custom=self.custom_chars.text(), word=self.word_input.text(),
-                    fit=self.fit_selector.currentIndex(), color=self.color_checkbox.isChecked(),
-                    white=self.white_checkbox.isChecked(), black=self.black_checkbox.isChecked())
+        data = self.collect_visual_settings()
         presets[name] = data
         self.preferences.setValue('presets/data', json.dumps(presets, ensure_ascii=False))
         self.preferences.sync()
         self.refresh_presets(name)
 
+    def collect_visual_settings(self):
+        data = {key: widget.value() for key, widget in self.preset_widgets().items()}
+        data.update(style=self.style_selector.currentData(), custom=self.custom_chars.text(), word=self.word_input.text(),
+                    fit=self.fit_selector.currentIndex(), color=self.color_checkbox.isChecked(),
+                    white=self.white_checkbox.isChecked(), black=self.black_checkbox.isChecked())
+        return data
+
     def apply_preset(self):
         data = self.read_presets().get(self.preset_selector.currentText())
+        self.apply_visual_settings(data)
+
+    def apply_visual_settings(self, data):
         if not isinstance(data, dict):
             return
         self.style_selector.setCurrentIndex(max(0, self.style_selector.findData(data.get('style', 'classic'))))
@@ -764,6 +775,14 @@ class VideoToASCII(QMainWindow):
         self.white_checkbox.setChecked(bool(data.get('white', False)))
         self.black_checkbox.setChecked(bool(data.get('black', False)))
         self.update_settings()
+
+    def restore_last_settings(self):
+        try:
+            data = json.loads(self.preferences.value('last/visual', '{}', type=str))
+            if data:
+                self.apply_visual_settings(data)
+        except (TypeError, ValueError, KeyError):
+            pass
 
     def delete_preset(self):
         name = self.preset_selector.currentText()
@@ -822,6 +841,7 @@ class VideoToASCII(QMainWindow):
         ][self.fit_selector.currentIndex()]
 
         gpu.colored = self.color_checkbox.isChecked()
+        gpu.glow = self.glow_slider.value() / 100
         gpu.remove_white = self.white_checkbox.isChecked()
         gpu.remove_black = self.black_checkbox.isChecked()
         gpu.white_threshold = self.white_threshold_slider.value() / 100
@@ -839,7 +859,7 @@ class VideoToASCII(QMainWindow):
             self.brightness_slider,
             self.contrast_slider,
             self.saturation_slider,
-            self.white_checkbox, self.black_checkbox, self.white_threshold_slider, self.black_threshold_slider
+            self.white_checkbox, self.black_checkbox, self.white_threshold_slider, self.black_threshold_slider, self.glow_slider
         ]:
             control.setEnabled(gpu_active)
 
@@ -861,6 +881,7 @@ class VideoToASCII(QMainWindow):
         self.black_checkbox.setChecked(False)
         self.white_threshold_slider.setValue(90)
         self.black_threshold_slider.setValue(10)
+        self.glow_slider.setValue(0)
 
     def next_frame(self):
 
@@ -1133,6 +1154,7 @@ class VideoToASCII(QMainWindow):
     def closeEvent(self, event):
         if self.exporter is not None:
             self.exporter.cancel()
+        self.preferences.setValue('last/visual', json.dumps(self.collect_visual_settings(), ensure_ascii=False))
         self.preferences.sync()
         self.audio.stop()
         self.timer.stop()

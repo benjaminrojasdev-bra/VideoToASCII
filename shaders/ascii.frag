@@ -18,6 +18,7 @@ uniform bool removeBlack;
 uniform float whiteThreshold;
 uniform float blackThreshold;
 
+uniform float glowAmount;
 uniform float brightness;
 uniform float contrast;
 uniform float saturation;
@@ -86,6 +87,17 @@ void main()
     }
     float mask = texture(glyphAtlas, atlasUV).r;
 
+    if (glowAmount > 0.0) {
+        vec2 pixel = 1.0 / vec2(textureSize(glyphAtlas, 0));
+        vec2 lower = vec2(glyph / glyphCount + pixel.x * 0.5, pixel.y * 0.5);
+        vec2 upper = vec2((glyph + 1.0) / glyphCount - pixel.x * 0.5, 1.0 - pixel.y * 0.5);
+        vec2 d = pixel * 2.0;
+        float halo = (texture(glyphAtlas, clamp(atlasUV + vec2(d.x, 0), lower, upper)).r +
+                      texture(glyphAtlas, clamp(atlasUV - vec2(d.x, 0), lower, upper)).r +
+                      texture(glyphAtlas, clamp(atlasUV + vec2(0, d.y), lower, upper)).r +
+                      texture(glyphAtlas, clamp(atlasUV - vec2(0, d.y), lower, upper)).r) * 0.25;
+        mask = clamp(mask + halo * glowAmount, 0.0, 1.0);
+    }
     if (wordStyle && !colored) mask *= luminance;
 
     vec3 finalColor = colored
